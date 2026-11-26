@@ -29,25 +29,67 @@ export function runScoreCapChecks(): number {
     assert.strictEqual(output.testScore, "80");
   });
   check(() => {
-    assert.strictEqual(applyWithScores(["30", "45"], 80).testScore, "75");
+    const output = applyWithScores(["30", "45"], 80);
+    assert.strictEqual(output.testScore, "75");
+    assert.deepStrictEqual(output.itemScores, ["30", "45"]);
+  });
+  check(() => {
+    const output = applyWithScores(["40.123", "40.678"], 80);
+    assert.strictEqual(output.testScore, "80");
+    assert.deepStrictEqual(output.itemScores, ["40.123", "40.678"]);
+  });
+  check(() => {
+    const output = applyWithScores(["80.0000000000000001", "0"], 80);
+    assert.strictEqual(output.testScore, "80");
+    assert.deepStrictEqual(output.itemScores, ["80.0000000000000001", "0"]);
+  });
+  for (const [scores, expected] of [
+    [["8.1e1", "0"], "80"],
+    [["4.0e1", "4.0e1"], "80"],
+    [["1.25e1", "2.5e-1"], "12.75"],
+    [["4.0e-1", "7.5e-1"], "1.15"],
+    [["79.9999999999999999", "0"], "79.9999999999999999"],
+    [["1.25", "2.5"], "3.75"],
+  ] as Array<[string[], string]>) {
+    check(() => {
+      const output = applyWithScores(scores, 80);
+      assert.strictEqual(output.testScore, expected);
+      assert.deepStrictEqual(output.itemScores, scores);
+    });
+  }
+  for (const [total, expected] of [
+    [0, "0"],
+    [50, "50"],
+    [79, "79"],
+    [80, "80"],
+    [81, "80"],
+    [120, "80"],
+  ] as Array<[number, string]>) {
+    check(() => {
+      const output = applyWithScores([String(total), "0"], 80);
+      assert.strictEqual(output.testScore, expected);
+      assert.deepStrictEqual(output.itemScores, [String(total), "0"]);
+    });
+  }
+  check(() => {
+    const output = applyWithScores([null, null], 80, "8.1e1");
+    assert.strictEqual(output.testScore, "80");
+    assert.deepStrictEqual(output.itemScores, [undefined, undefined]);
   });
   check(() => {
     assert.strictEqual(
-      applyWithScores(["40.123", "40.678"], 80).testScore,
+      applyWithScores(["0x10", "bad-float"], 80, "81").testScore,
       "80",
     );
   });
   check(() => {
     assert.strictEqual(
-      applyWithScores(["80.0000000000000001", "0"], 80).testScore,
-      "80",
+      applyWithScores(["0e99999999999999999999", null], 80).testScore,
+      "0",
     );
   });
   check(() => {
-    assert.strictEqual(
-      applyWithScores([null, null], 80, "100").testScore,
-      "80",
-    );
+    assert.throws(() => applyWithScores(["1e10001", "0"], 80), /exact range/);
   });
   check(() => {
     assert.strictEqual(applyWithScores([null, null], 80).testScore, undefined);
@@ -57,6 +99,83 @@ export function runScoreCapChecks(): number {
       applyWithScores([null, null], 80, "not-a-score").testScore,
       "not-a-score",
     );
+  });
+  for (const scoreCap of [
+    0,
+    -1,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    "80",
+  ] as unknown[]) {
+    check(() => {
+      assert.throws(() => applyWithScores([null, null], scoreCap as number));
+    });
+  }
+  check(() => {
+    const criteriaText = Array.from(
+      { length: 12 },
+      (_value, index) => `<p>[10] Criterion ${index + 1}</p>`,
+    ).join("");
+    const itemSourceXml = `<qti-assessment-item xmlns="http://www.imsglobal.org/xsd/imsqti_v3p0" identifier="essay"><qti-item-body><qti-rubric-block view="scorer">${criteriaText}</qti-rubric-block></qti-item-body></qti-assessment-item>`;
+    const initialOutcomes = Array.from(
+      { length: 12 },
+      (_value, index) =>
+        `<outcomeVariable identifier="RUBRIC_${index + 1}_MET" baseType="boolean"><value>true</value></outcomeVariable>`,
+    ).join("");
+    let resultsXml = `<assessmentResult xmlns="http://www.imsglobal.org/xsd/imsqti_result_v3p0"><testResult identifier="test"><outcomeVariable identifier="SCORE" baseType="float"><value>80</value></outcomeVariable></testResult><itemResult identifier="essay" sequenceIndex="1"><outcomeVariable identifier="SCORE" baseType="float"><value>100</value></outcomeVariable>${initialOutcomes}</itemResult></assessmentResult>`;
+    const apply = (metCount: number): string =>
+      applyScoringUpdates({
+        resultsXml,
+        itemSourceXmls: [itemSourceXml],
+        scoringInput: {
+          items: [
+            {
+              identifier: "essay",
+              criteria: Array.from({ length: 12 }, (_value, index) => ({
+                met: index < metCount,
+                criterionText: `Criterion ${index + 1}`,
+              })),
+            },
+          ],
+        },
+        itemOrder: ["essay"],
+        scoreCap: 80,
+      });
+    const resultScore = (
+      xml: string,
+      resultName: "testResult" | "itemResult",
+    ): string => {
+      const result = (parseXml(xml).assessmentResult as XmlObject)[
+        resultName
+      ] as XmlObject;
+      return String(
+        (asArray(result.outcomeVariable) as XmlObject[]).find(
+          (outcome) => outcome["@_identifier"] === "SCORE",
+        )?.value,
+      );
+    };
+    resultsXml = apply(10);
+    assert.strictEqual(resultScore(resultsXml, "testResult"), "80");
+    assert.strictEqual(resultScore(resultsXml, "itemResult"), "100");
+    resultsXml = apply(7);
+    assert.strictEqual(resultScore(resultsXml, "testResult"), "70");
+    assert.strictEqual(resultScore(resultsXml, "itemResult"), "70");
+    const itemResult = (parseXml(resultsXml).assessmentResult as XmlObject)
+      .itemResult as XmlObject;
+    const metOutcomes = (
+      asArray(itemResult.outcomeVariable) as XmlObject[]
+    ).filter((outcome) =>
+      /^RUBRIC_\d+_MET$/.test(String(outcome["@_identifier"])),
+    );
+    assert.strictEqual(metOutcomes.length, 12);
+    assert.strictEqual(
+      metOutcomes.filter((outcome) => outcome.value === "true").length,
+      7,
+    );
+    resultsXml = apply(10);
+    assert.strictEqual(resultScore(resultsXml, "testResult"), "80");
+    assert.strictEqual(resultScore(resultsXml, "itemResult"), "100");
+    assert.strictEqual(apply(10), resultsXml);
   });
   check(() => {
     const output = applyWithScores(["90", "10"]).outputXml;
@@ -169,6 +288,38 @@ export function runScoreCapChecks(): number {
       assert.strictEqual(result.ok, false, `${name} SCORE_CAP should fail`);
       assert.match(result.error.reason, /SCORE_CAP/);
       assert.strictEqual(result.resultsUnchanged, true);
+    });
+  }
+
+  for (const value of ["80.0000000000000001", "79.9999999999999999"]) {
+    check(() => {
+      const validXml = fs.readFileSync(
+        path.join(capFixture, "assessment-test.qti.xml"),
+        "utf8",
+      );
+      const result = runCliFixture(
+        validXml.replace(
+          "<qti-value>80</qti-value>",
+          `<qti-value>${value}</qti-value>`,
+        ),
+      );
+      assert.strictEqual(result.ok, false, `${value} must be rejected`);
+      assert.strictEqual(result.resultsUnchanged, true);
+    });
+  }
+  for (const value of ["80.0", "8e1", "+80"]) {
+    check(() => {
+      const validXml = fs.readFileSync(
+        path.join(capFixture, "assessment-test.qti.xml"),
+        "utf8",
+      );
+      const result = runCliFixture(
+        validXml.replace(
+          "<qti-value>80</qti-value>",
+          `<qti-value>${value}</qti-value>`,
+        ),
+      );
+      assert.strictEqual(result.ok, true, `${value} should be accepted`);
     });
   }
 

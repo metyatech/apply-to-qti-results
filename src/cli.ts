@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { applyScoringUpdates } from "./apply-qti-results.js";
+import { parseScoreCapValue } from "./exact-decimal.js";
 import { expandPathOrGlob, hasGlobPattern } from "./glob.js";
 import { parseXml, type XmlObject } from "./xml.js";
 import { ScoringFailure, type ScoringError } from "./types.js";
@@ -589,14 +590,11 @@ function parseScoreCap(testRoot: XmlObject): number | undefined {
   }
 
   const value = values[0].trim();
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) {
+  try {
+    return parseScoreCapValue(value);
+  } catch {
     return failScoreCap("SCORE_CAP value must be a positive safe integer");
   }
-  const scoreCap = Number(value);
-  if (!Number.isSafeInteger(scoreCap) || scoreCap <= 0) {
-    return failScoreCap("SCORE_CAP value must be a positive safe integer");
-  }
-  return scoreCap;
 }
 
 function ensureArray<T>(value: T | T[] | undefined | null): T[] {

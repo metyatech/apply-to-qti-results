@@ -4,6 +4,12 @@ import {
   parseXmlPreserveOrder,
   type XmlObject,
 } from "./xml.js";
+import {
+  exactDecimalIsAboveCap,
+  parseExactDecimal,
+  sumAndCapScores,
+  validateScoreCap,
+} from "./exact-decimal.js";
 import { ScoringFailure, type ScoringError } from "./types.js";
 
 const RESULTS_NAMESPACE = "http://www.imsglobal.org/xsd/imsqti_result_v3p0";
@@ -58,6 +64,9 @@ export function applyScoringUpdates(
   input: ApplyInput,
   options: ApplyOptions = {},
 ): string {
+  if (input.scoreCap !== undefined) {
+    validateScoreCap(input.scoreCap);
+  }
   const preserveMet = Boolean(options.preserveMet);
   const ignoreCriterionTextMismatch =
     options.ignoreCriterionTextMismatch === true;
@@ -192,7 +201,40 @@ export function applyScoringUpdates(
   }
 
   const allScores = collectItemScores(itemResultByItemId.values());
-  if (allScores.length > 0) {
+  if (input.scoreCap !== undefined) {
+    const testOutcomes = ensureArray(testResult.outcomeVariable) as XmlObject[];
+    const exactScores = collectRawItemScoreValues(itemResultByItemId.values())
+      .map((rawValue) => parseExactDecimal(rawValue))
+      .filter((score) => score !== null);
+    if (exactScores.length > 0) {
+      testResult.outcomeVariable = testOutcomes;
+      upsertOutcomeVariable(
+        testOutcomes,
+        "SCORE",
+        "float",
+        sumAndCapScores(exactScores, input.scoreCap),
+      );
+    } else {
+      const testScore = testOutcomes.find(
+        (outcome) => outcome?.["@_identifier"] === "SCORE",
+      );
+      if (testScore) {
+        const rawValue = getTextContent(
+          (testScore as XmlObject).value as XmlNode,
+        );
+        const exactScore = parseExactDecimal(rawValue);
+        if (exactScore && exactDecimalIsAboveCap(exactScore, input.scoreCap)) {
+          testResult.outcomeVariable = testOutcomes;
+          upsertOutcomeVariable(
+            testOutcomes,
+            "SCORE",
+            "float",
+            String(input.scoreCap),
+          );
+        }
+      }
+    }
+  } else if (allScores.length > 0) {
     const testOutcomes = ensureArray(testResult.outcomeVariable) as XmlObject[];
     testResult.outcomeVariable = testOutcomes;
 
@@ -202,42 +244,8 @@ export function applyScoringUpdates(
       const multiplier = 10 ** (testScale - score.scale);
       testScoreScaled += score.scaled * multiplier;
     }
-
-    let testScoreValue = formatScaled(testScoreScaled, testScale);
-    if (input.scoreCap !== undefined) {
-      const exactTotal = sumScoresScaledBigInt(allScores, testScale);
-      if (exactTotal !== null) {
-        const scaledCap = BigInt(input.scoreCap) * 10n ** BigInt(testScale);
-        testScoreValue =
-          exactTotal > scaledCap
-            ? String(input.scoreCap)
-            : formatScaledBigInt(exactTotal, testScale);
-      } else if (testScoreScaled > input.scoreCap * 10 ** testScale) {
-        testScoreValue = String(input.scoreCap);
-      }
-    }
-
+    const testScoreValue = formatScaled(testScoreScaled, testScale);
     upsertOutcomeVariable(testOutcomes, "SCORE", "float", testScoreValue);
-  } else if (input.scoreCap !== undefined) {
-    const testOutcomes = ensureArray(testResult.outcomeVariable) as XmlObject[];
-    const testScore = testOutcomes.find(
-      (outcome) => outcome?.["@_identifier"] === "SCORE",
-    );
-    if (testScore) {
-      const rawValue = getTextContent(
-        (testScore as XmlObject).value as XmlNode,
-      );
-      const parsed = parseScoreValue(rawValue);
-      if (parsed && isAboveScoreCap(rawValue, parsed, input.scoreCap)) {
-        testResult.outcomeVariable = testOutcomes;
-        upsertOutcomeVariable(
-          testOutcomes,
-          "SCORE",
-          "float",
-          String(input.scoreCap),
-        );
-      }
-    }
   }
 
   return buildXml(resultsDoc);
@@ -491,10 +499,17 @@ function parseItemSource(xml: string): ParsedItemSource {
     fail("missing item identifier");
   }
   const orderedRoot = parseOrderedItemSource(xml);
-  return { identifier, orderedRoot, questionType: detectQuestionType(orderedRoot, root) };
+  return {
+    identifier,
+    orderedRoot,
+    questionType: detectQuestionType(orderedRoot, root),
+  };
 }
 
-function detectQuestionType(orderedRoot: OrderedElement, root: XmlObject): "choice" | "cloze" | "descriptive" {
+function detectQuestionType(
+  orderedRoot: OrderedElement,
+  root: XmlObject,
+): "choice" | "cloze" | "descriptive" {
   const itemBody = findOrderedChildren(orderedRoot, "qti-item-body")[0];
   let hasChoice = false;
   let hasCloze = false;
@@ -710,6 +725,20 @@ function collectItemScores(
   return scores;
 }
 
+function collectRawItemScoreValues(itemResults: Iterable<XmlObject>): string[] {
+  const scores: string[] = [];
+  for (const itemResult of itemResults) {
+    const outcomes = ensureArray(itemResult.outcomeVariable) as XmlObject[];
+    const outcome = outcomes.find(
+      (candidate) => candidate?.["@_identifier"] === "SCORE",
+    );
+    if (outcome) {
+      scores.push(getTextContent((outcome as XmlObject).value as XmlNode));
+    }
+  }
+  return scores;
+}
+
 function parseScoreValue(
   rawValue: string,
 ): { scaled: number; scale: number } | null {
@@ -722,62 +751,6 @@ function parseScoreValue(
   }
   const scale = decimalPlaces(rawValue);
   return { scaled: toScaledInt(rawValue, scale), scale };
-}
-
-function sumScoresScaledBigInt(
-  scores: Array<{ scale: number; rawValue: string }>,
-  targetScale: number,
-): bigint | null {
-  let total = 0n;
-  for (const score of scores) {
-    const scaled = toScaledBigInt(score.rawValue, targetScale);
-    if (scaled === null) {
-      return null;
-    }
-    total += scaled;
-  }
-  return total;
-}
-
-function toScaledBigInt(value: string, scaleDigits: number): bigint | null {
-  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(value);
-  if (!match || (!match[2] && !match[3])) {
-    return null;
-  }
-  const [, sign, wholeDigits, fractionalDigits = ""] = match;
-  if (fractionalDigits.length > scaleDigits) {
-    return null;
-  }
-  const scaleFactor = 10n ** BigInt(scaleDigits);
-  const whole = BigInt(wholeDigits || "0") * scaleFactor;
-  const fractional = BigInt(fractionalDigits.padEnd(scaleDigits, "0") || "0");
-  const scaled = whole + fractional;
-  return sign === "-" ? -scaled : scaled;
-}
-
-function formatScaledBigInt(value: bigint, scaleDigits: number): string {
-  if (scaleDigits === 0) {
-    return String(value);
-  }
-  const sign = value < 0n ? "-" : "";
-  const absolute = value < 0n ? -value : value;
-  const scaleFactor = 10n ** BigInt(scaleDigits);
-  const whole = absolute / scaleFactor;
-  const fractional = String(absolute % scaleFactor).padStart(scaleDigits, "0");
-  return `${sign}${whole}.${fractional}`;
-}
-
-function isAboveScoreCap(
-  rawValue: string,
-  parsed: { scale: number },
-  scoreCap: number,
-): boolean {
-  const exactScore = toScaledBigInt(rawValue, parsed.scale);
-  if (exactScore !== null) {
-    const scaledCap = BigInt(scoreCap) * 10n ** BigInt(parsed.scale);
-    return exactScore > scaledCap;
-  }
-  return Number(rawValue) > scoreCap;
 }
 
 function extractExistingRubricMet(outcomes: XmlObject[]): Map<number, boolean> {
