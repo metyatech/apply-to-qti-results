@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<qti-assessment-item xmlns="http://www.imsglobal.org/xsd/imsqti_v3p0" identifier="item-2">
+  <qti-item-body><qti-choice-interaction response-identifier="RESPONSE"/></qti-item-body>
+</qti-assessment-item>

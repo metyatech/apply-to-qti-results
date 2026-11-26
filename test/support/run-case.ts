@@ -96,9 +96,9 @@ export function runCase(caseName: string, caseDir: string): void {
       assertExpectedStderr(expectedStderrPath, actualStderr);
       const originalXml = fs.readFileSync(resultsInputPath, "utf8");
       const actualXml = fs.readFileSync(tempResultsPath, "utf8");
-      assert.deepStrictEqual(
-        normalizeXml(actualXml),
-        normalizeXml(originalXml),
+      assert.strictEqual(
+        actualXml,
+        originalXml,
         "Results file changed on error",
       );
       return;

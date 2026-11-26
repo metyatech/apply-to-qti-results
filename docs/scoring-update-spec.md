@@ -176,10 +176,23 @@ comment output and does not modify rubric outcomes or scores.
 
 - `testResult/outcomeVariable identifier="SCORE"` is updated to the sum of all
   item-level `SCORE` values present in the results after the update.
+- If the assessment test contains one valid `qti-outcome-declaration` with
+  `identifier="SCORE_CAP"`, the recomputed test total is limited to its default
+  value. This cap affects only `testResult/SCORE`; item-level scores,
+  `RUBRIC_<n>_MET`, comments, and other result content are not capped or rewritten
+  by the cap rule.
+- A valid `SCORE_CAP` declaration has `cardinality="single"`,
+  `base-type="float"`, exactly one `qti-default-value`, and exactly one
+  `qti-value` containing a positive safe integer. Duplicate or malformed
+  declarations fail before a results file is written.
+- `SCORE@normal-maximum` does not declare a cap. Without `SCORE_CAP`, test-score
+  calculation retains its existing uncapped behavior.
 - When scoring input only includes a subset of items, existing item-level
   `SCORE` values for non-updated items are included in the total.
 - If no item-level `SCORE` values exist, the test-level `SCORE` is left
-  unchanged.
+  unchanged, except that `SCORE_CAP` reduces a parseable existing test-level
+  `SCORE` above the cap. A missing or unparseable existing test-level score is
+  left unchanged.
 
 ## Optional mode: preserve met outcomes
 

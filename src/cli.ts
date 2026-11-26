@@ -102,6 +102,7 @@ export function runCli(argv: string[]): void {
             itemSourceXmls,
             scoringInput,
             itemOrder,
+            scoreCap: assessmentTest.scoreCap,
           },
           {
             preserveMet: args.preserveMet,
@@ -479,7 +480,12 @@ type AssessmentTestRef = {
   href: string;
 };
 
-function parseAssessmentTest(xml: string): { itemRefs: AssessmentTestRef[] } {
+type AssessmentTest = {
+  itemRefs: AssessmentTestRef[];
+  scoreCap?: number;
+};
+
+function parseAssessmentTest(xml: string): AssessmentTest {
   const doc = parseXml(xml);
   const testRoot = doc["qti-assessment-test"] as XmlObject | undefined;
   if (!testRoot) {
@@ -526,7 +532,71 @@ function parseAssessmentTest(xml: string): { itemRefs: AssessmentTestRef[] } {
     });
   }
 
-  return { itemRefs };
+  const scoreCap = parseScoreCap(testRoot);
+  return scoreCap === undefined ? { itemRefs } : { itemRefs, scoreCap };
+}
+
+function parseScoreCap(testRoot: XmlObject): number | undefined {
+  const declarations = ensureArray(testRoot["qti-outcome-declaration"]).filter(
+    (declaration): declaration is XmlObject =>
+      typeof declaration === "object" && declaration !== null,
+  );
+  const scoreCapDeclarations = declarations.filter(
+    (declaration) => declaration["@_identifier"] === "SCORE_CAP",
+  );
+  if (scoreCapDeclarations.length === 0) {
+    return undefined;
+  }
+
+  const failScoreCap = (reason: string): never => {
+    throw new ScoringFailure({
+      path: "/assessmentTest/qti-outcome-declaration",
+      identifier: "SCORE_CAP",
+      reason,
+    });
+  };
+
+  if (scoreCapDeclarations.length !== 1) {
+    return failScoreCap("SCORE_CAP must have exactly one outcome declaration");
+  }
+
+  const declaration = scoreCapDeclarations[0];
+  if (
+    declaration["@_cardinality"] !== "single" ||
+    declaration["@_base-type"] !== "float"
+  ) {
+    return failScoreCap(
+      'SCORE_CAP must have cardinality="single" and base-type="float"',
+    );
+  }
+
+  const defaultValues = ensureArray(declaration["qti-default-value"]);
+  if (defaultValues.length !== 1) {
+    return failScoreCap("SCORE_CAP must have exactly one default value");
+  }
+
+  const defaultValue = defaultValues[0];
+  if (typeof defaultValue !== "object" || defaultValue === null) {
+    return failScoreCap(
+      "SCORE_CAP default value must contain exactly one value",
+    );
+  }
+  const values = ensureArray((defaultValue as XmlObject)["qti-value"]);
+  if (values.length !== 1 || typeof values[0] !== "string") {
+    return failScoreCap(
+      "SCORE_CAP default value must contain exactly one value",
+    );
+  }
+
+  const value = values[0].trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) {
+    return failScoreCap("SCORE_CAP value must be a positive safe integer");
+  }
+  const scoreCap = Number(value);
+  if (!Number.isSafeInteger(scoreCap) || scoreCap <= 0) {
+    return failScoreCap("SCORE_CAP value must be a positive safe integer");
+  }
+  return scoreCap;
 }
 
 function ensureArray<T>(value: T | T[] | undefined | null): T[] {

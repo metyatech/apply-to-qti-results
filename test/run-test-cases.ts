@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { applyScoringUpdates } from "../src/index.js";
 import { runCase } from "./support/run-case.js";
+import { runScoreCapChecks } from "./score-cap.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,4 +51,6 @@ if (failed > 0) {
   process.exit(1);
 }
 
+const scoreCapAssertions = runScoreCapChecks();
+console.log(`PASS score-cap boundaries (${scoreCapAssertions} assertions)`);
 console.log(`\n${entries.length} case(s) passed.`);

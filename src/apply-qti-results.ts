@@ -14,6 +14,7 @@ type ApplyInput = {
   itemSourceXmls: string[];
   scoringInput: unknown;
   itemOrder: string[];
+  scoreCap?: number;
 };
 
 type ApplyOptions = {
@@ -202,12 +203,41 @@ export function applyScoringUpdates(
       testScoreScaled += score.scaled * multiplier;
     }
 
-    upsertOutcomeVariable(
-      testOutcomes,
-      "SCORE",
-      "float",
-      formatScaled(testScoreScaled, testScale),
+    let testScoreValue = formatScaled(testScoreScaled, testScale);
+    if (input.scoreCap !== undefined) {
+      const exactTotal = sumScoresScaledBigInt(allScores, testScale);
+      if (exactTotal !== null) {
+        const scaledCap = BigInt(input.scoreCap) * 10n ** BigInt(testScale);
+        testScoreValue =
+          exactTotal > scaledCap
+            ? String(input.scoreCap)
+            : formatScaledBigInt(exactTotal, testScale);
+      } else if (testScoreScaled > input.scoreCap * 10 ** testScale) {
+        testScoreValue = String(input.scoreCap);
+      }
+    }
+
+    upsertOutcomeVariable(testOutcomes, "SCORE", "float", testScoreValue);
+  } else if (input.scoreCap !== undefined) {
+    const testOutcomes = ensureArray(testResult.outcomeVariable) as XmlObject[];
+    const testScore = testOutcomes.find(
+      (outcome) => outcome?.["@_identifier"] === "SCORE",
     );
+    if (testScore) {
+      const rawValue = getTextContent(
+        (testScore as XmlObject).value as XmlNode,
+      );
+      const parsed = parseScoreValue(rawValue);
+      if (parsed && isAboveScoreCap(rawValue, parsed, input.scoreCap)) {
+        testResult.outcomeVariable = testOutcomes;
+        upsertOutcomeVariable(
+          testOutcomes,
+          "SCORE",
+          "float",
+          String(input.scoreCap),
+        );
+      }
+    }
   }
 
   return buildXml(resultsDoc);
@@ -661,8 +691,8 @@ function getTextContent(node: XmlNode): string {
 
 function collectItemScores(
   itemResults: Iterable<XmlObject>,
-): Array<{ scaled: number; scale: number }> {
-  const scores: Array<{ scaled: number; scale: number }> = [];
+): Array<{ scaled: number; scale: number; rawValue: string }> {
+  const scores: Array<{ scaled: number; scale: number; rawValue: string }> = [];
   for (const itemResult of itemResults) {
     const outcomes = ensureArray(itemResult.outcomeVariable) as XmlObject[];
     const outcome = outcomes.find(
@@ -674,7 +704,7 @@ function collectItemScores(
     const rawValue = getTextContent((outcome as XmlObject).value as XmlNode);
     const parsed = parseScoreValue(rawValue);
     if (parsed) {
-      scores.push(parsed);
+      scores.push({ ...parsed, rawValue });
     }
   }
   return scores;
@@ -692,6 +722,62 @@ function parseScoreValue(
   }
   const scale = decimalPlaces(rawValue);
   return { scaled: toScaledInt(rawValue, scale), scale };
+}
+
+function sumScoresScaledBigInt(
+  scores: Array<{ scale: number; rawValue: string }>,
+  targetScale: number,
+): bigint | null {
+  let total = 0n;
+  for (const score of scores) {
+    const scaled = toScaledBigInt(score.rawValue, targetScale);
+    if (scaled === null) {
+      return null;
+    }
+    total += scaled;
+  }
+  return total;
+}
+
+function toScaledBigInt(value: string, scaleDigits: number): bigint | null {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(value);
+  if (!match || (!match[2] && !match[3])) {
+    return null;
+  }
+  const [, sign, wholeDigits, fractionalDigits = ""] = match;
+  if (fractionalDigits.length > scaleDigits) {
+    return null;
+  }
+  const scaleFactor = 10n ** BigInt(scaleDigits);
+  const whole = BigInt(wholeDigits || "0") * scaleFactor;
+  const fractional = BigInt(fractionalDigits.padEnd(scaleDigits, "0") || "0");
+  const scaled = whole + fractional;
+  return sign === "-" ? -scaled : scaled;
+}
+
+function formatScaledBigInt(value: bigint, scaleDigits: number): string {
+  if (scaleDigits === 0) {
+    return String(value);
+  }
+  const sign = value < 0n ? "-" : "";
+  const absolute = value < 0n ? -value : value;
+  const scaleFactor = 10n ** BigInt(scaleDigits);
+  const whole = absolute / scaleFactor;
+  const fractional = String(absolute % scaleFactor).padStart(scaleDigits, "0");
+  return `${sign}${whole}.${fractional}`;
+}
+
+function isAboveScoreCap(
+  rawValue: string,
+  parsed: { scale: number },
+  scoreCap: number,
+): boolean {
+  const exactScore = toScaledBigInt(rawValue, parsed.scale);
+  if (exactScore !== null) {
+    const scaledCap = BigInt(scoreCap) * 10n ** BigInt(parsed.scale);
+    return exactScore > scaledCap;
+  }
+  return Number(rawValue) > scoreCap;
 }
 
 function extractExistingRubricMet(outcomes: XmlObject[]): Map<number, boolean> {

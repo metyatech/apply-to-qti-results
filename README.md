@@ -64,7 +64,11 @@ The test must reference item files via `qti-assessment-item-ref` entries with
 relative `href` values. Example fixture:
 [`test/test-cases/basic/assessment-test.qti.xml`](test/test-cases/basic/assessment-test.qti.xml).
 This file is expected to follow the assessment-test mapping format produced by
-`markdown-to-qti` (see `markdown-to-qti/docs/qti-mapping.md`).
+`markdown-to-qti` (see `markdown-to-qti/docs/qti-mapping.md`). When the test
+declares one `SCORE_CAP` outcome with a positive safe-integer default value, the
+CLI applies that cap to `testResult/SCORE` after summing item scores. Item-level
+scores are never capped or changed by this rule. Tests without `SCORE_CAP` keep
+the existing uncapped behavior.
 
 ### `--scoring`
 
@@ -76,7 +80,11 @@ results output. If `comment` is provided without `criteria`, only the comment
 is updated.
 The tool always recomputes the test-level `SCORE` using all item-level `SCORE`
 values present in the results after the update, including items that were not
-included in the scoring input.
+included in the scoring input. If the assessment test declares a valid
+`SCORE_CAP`, only the resulting `testResult/SCORE` is limited to that value;
+item-level `SCORE` values remain unchanged. If no item scores are present, an
+existing parseable test score is capped when needed, and a missing or
+unparseable score is left alone.
 
 #### Objective auto-scored items
 
